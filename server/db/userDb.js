@@ -43,8 +43,15 @@ export async function initUserDb() {
           user_id INTEGER REFERENCES users(id),
           user_prompt TEXT,
           generated_sql TEXT,
+          analysis_data JSONB,
           executed_at TIMESTAMP DEFAULT NOW()
         );
+      `);
+
+      // Ensure analysis_data column exists on previously initialized tables
+      await client.query(`
+        ALTER TABLE query_history
+        ADD COLUMN IF NOT EXISTS analysis_data JSONB;
       `);
       
       console.log('Neon database tables successfully initialized.');

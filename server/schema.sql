@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS query_history (
   id SERIAL PRIMARY KEY,
   user_prompt TEXT,
   generated_sql TEXT,
+  analysis_data JSONB,
   executed_at TIMESTAMP DEFAULT NOW()
 );
 

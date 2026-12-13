@@ -1,6 +1,8 @@
 import express from 'express';
 import { getSchema } from '../services/schemaService.js';
 import { generateQuery } from '../services/aiService.js';
+import { evaluateQueryAlternatives } from '../services/evaluationService.js';
+import { saveAnalysisHistory } from '../services/executionService.js';
 import auth from '../middleware/auth.js';
 import { getUserPool } from '../services/userPool.js';
 
@@ -16,8 +18,10 @@ router.post('/query', auth, async (req, res) => {
   try {
     const pool = await getUserPool(req.user.userId);
     const schema = await getSchema(pool);
-    const result = await generateQuery(userPrompt, schema);
-    res.json(result);
+    const aiResult = await generateQuery(userPrompt, schema);
+    const evaluated = await evaluateQueryAlternatives(aiResult, schema, pool);
+    const historyId = await saveAnalysisHistory(req.user.userId, userPrompt, evaluated);
+    res.json({ ...evaluated, historyId });
   } catch (error) {
     console.error('Error generating query:', error);
     if (error.message.includes('connection string') || error.message.includes('configured')) {

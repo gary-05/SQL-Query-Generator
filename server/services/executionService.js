@@ -1,5 +1,6 @@
 import sharedPool from '../db.js';
 import userDbPool from '../db/userDb.js';
+import { sanitizeDbError } from './sqlSafetyService.js';
 
 // In-memory array to store query history entries (fallback for development)
 export const inMemoryHistory = [];
@@ -10,16 +11,61 @@ const isDbMock = () => {
 };
 
 /**
+ * Saves generated query alternatives and comparative evaluation results to query_history.
+ * @param {number|string} userId
+ * @param {string} userPrompt
+ * @param {object} evaluatedResult
+ * @returns {Promise<number|null>}
+ */
+export async function saveAnalysisHistory(userId, userPrompt, evaluatedResult) {
+  if (!userId) return null;
+
+  const numUserId = Number(userId);
+  const recIdx = evaluatedResult?.evaluation_summary?.recommended_index;
+  const primarySql =
+    (typeof recIdx === 'number' && evaluatedResult?.queries?.[recIdx]?.sql) ||
+    evaluatedResult?.queries?.[0]?.sql ||
+    '';
+
+  if (isDbMock()) {
+    const id = inMemoryHistory.length + 1;
+    inMemoryHistory.unshift({
+      id,
+      user_id: numUserId,
+      user_prompt: userPrompt || 'Generated SQL Query',
+      generated_sql: primarySql,
+      analysis_data: evaluatedResult,
+      executed_at: new Date(),
+    });
+    if (inMemoryHistory.length > 200) {
+      inMemoryHistory.splice(200);
+    }
+    return id;
+  }
+
+  try {
+    const { rows } = await userDbPool.query(
+      'INSERT INTO query_history (user_id, user_prompt, generated_sql, analysis_data) VALUES ($1, $2, $3, $4::jsonb) RETURNING id',
+      [numUserId, userPrompt || 'Generated SQL Query', primarySql, JSON.stringify(evaluatedResult)]
+    );
+    return rows[0]?.id ?? null;
+  } catch (err) {
+    console.error('Failed to save analysis history to database:', sanitizeDbError(err));
+    return null;
+  }
+}
+
+/**
  * Executes a PostgreSQL query and returns the results.
  * Falls back to mock data if database connection details are not configured.
  * @param {string} sql 
  * @param {string} userPrompt
  * @param {Pool} pool User's database connection pool
  * @param {number} userId Authenticated user ID
+ * @param {number|null} historyId Optional existing history entry ID from /api/query
  * @returns {Promise<object>}
  */
-export async function executeQuery(sql, userPrompt = '', pool = sharedPool, userId = null) {
-  const isPlaceholder = process.env.DB_USER === 'your_db_user' || !process.env.DB_HOST;
+export async function executeQuery(sql, userPrompt = '', pool = sharedPool, userId = null, historyId = null) {
   let executionResult;
 
   try {
@@ -43,44 +89,66 @@ export async function executeQuery(sql, userPrompt = '', pool = sharedPool, user
       };
     }
 
-    // Insert into query_history on successful DB execution if user is authenticated
+    // Log or update query_history on successful DB execution if user is authenticated
     if (userId) {
       try {
+        const numUserId = Number(userId);
         if (isDbMock()) {
-          inMemoryHistory.unshift({
-            id: inMemoryHistory.length + 1,
-            user_id: Number(userId),
-            user_prompt: userPrompt || 'Generated SQL Query',
-            generated_sql: sql,
-            executed_at: new Date()
-          });
-          if (inMemoryHistory.length > 200) {
-            inMemoryHistory.splice(200);
+          const existing = historyId
+            ? inMemoryHistory.find((h) => h.id === Number(historyId) && h.user_id === numUserId)
+            : null;
+          if (existing) {
+            existing.generated_sql = sql;
+            existing.executed_at = new Date();
+          } else {
+            inMemoryHistory.unshift({
+              id: inMemoryHistory.length + 1,
+              user_id: numUserId,
+              user_prompt: userPrompt || 'Generated SQL Query',
+              generated_sql: sql,
+              analysis_data: null,
+              executed_at: new Date()
+            });
+            if (inMemoryHistory.length > 200) {
+              inMemoryHistory.splice(200);
+            }
+          }
+        } else if (historyId) {
+          const updated = await userDbPool.query(
+            'UPDATE query_history SET generated_sql = $1, executed_at = NOW() WHERE id = $2 AND user_id = $3',
+            [sql, Number(historyId), numUserId]
+          );
+          if (updated.rowCount === 0) {
+            await userDbPool.query(
+              'INSERT INTO query_history (user_id, user_prompt, generated_sql) VALUES ($1, $2, $3)',
+              [numUserId, userPrompt || 'Generated SQL Query', sql]
+            );
           }
         } else {
           await userDbPool.query(
             'INSERT INTO query_history (user_id, user_prompt, generated_sql) VALUES ($1, $2, $3)',
-            [Number(userId), userPrompt || 'Generated SQL Query', sql]
+            [numUserId, userPrompt || 'Generated SQL Query', sql]
           );
         }
       } catch (historyErr) {
-        console.error('Failed to log execution history to database:', historyErr.message);
+        console.error('Failed to log execution history to database:', sanitizeDbError(historyErr));
       }
     }
 
     return executionResult;
 
   } catch (err) {
+    const safeMsg = sanitizeDbError(err);
     const isConnectionError = 
-      err.message.includes('mock') || 
-      err.message.includes('placeholders') || 
-      err.message.includes('connection string') || 
+      safeMsg.includes('mock') || 
+      safeMsg.includes('placeholders') || 
+      safeMsg.includes('connection string') || 
       err.code === 'ECONNREFUSED' || 
-      err.message.includes('connect') || 
-      err.message.includes('authentication');
+      safeMsg.includes('connect') || 
+      safeMsg.includes('authentication');
 
     if (isConnectionError) {
-      console.warn('Database connection failed. Returning mock query execution results for:', sql);
+      console.warn('Database connection failed. Returning mock query execution results.');
       
       const sqlLower = sql.toLowerCase().trim();
       
@@ -117,25 +185,34 @@ export async function executeQuery(sql, userPrompt = '', pool = sharedPool, user
 
       // Log history to in-memory fallback
       if (userId) {
-        inMemoryHistory.unshift({
-          id: inMemoryHistory.length + 1,
-          user_id: Number(userId),
-          user_prompt: userPrompt || 'Generated SQL Query',
-          generated_sql: sql,
-          executed_at: new Date()
-        });
+        const numUserId = Number(userId);
+        const existing = historyId
+          ? inMemoryHistory.find((h) => h.id === Number(historyId) && h.user_id === numUserId)
+          : null;
+        if (existing) {
+          existing.generated_sql = sql;
+          existing.executed_at = new Date();
+        } else {
+          inMemoryHistory.unshift({
+            id: inMemoryHistory.length + 1,
+            user_id: numUserId,
+            user_prompt: userPrompt || 'Generated SQL Query',
+            generated_sql: sql,
+            analysis_data: null,
+            executed_at: new Date()
+          });
 
-        // Limit size of mock list
-        if (inMemoryHistory.length > 200) {
-          inMemoryHistory.splice(200);
+          if (inMemoryHistory.length > 200) {
+            inMemoryHistory.splice(200);
+          }
         }
       }
 
       return executionResult;
     }
 
-    // Return syntax errors or table-not-found errors from active database
-    return { error: err.message };
+    // Return sanitized syntax errors or table-not-found errors from active database
+    return { error: safeMsg };
   }
 }
 
@@ -153,7 +230,7 @@ export async function getHistory(userId) {
 
   try {
     const { rows } = await userDbPool.query(
-      'SELECT id, user_prompt, generated_sql, executed_at FROM query_history WHERE user_id = $1 ORDER BY executed_at DESC LIMIT 20',
+      'SELECT id, user_prompt, generated_sql, analysis_data, executed_at FROM query_history WHERE user_id = $1 ORDER BY executed_at DESC LIMIT 20',
       [numUserId]
     );
     return rows;

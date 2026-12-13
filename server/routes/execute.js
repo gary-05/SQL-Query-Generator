@@ -6,7 +6,7 @@ import { getUserPool } from '../services/userPool.js';
 const router = express.Router();
 
 router.post('/execute', auth, async (req, res) => {
-  const { sql, userPrompt } = req.body;
+  const { sql, userPrompt, historyId } = req.body;
 
   if (!sql) {
     return res.status(400).json({ error: 'SQL query string is required' });
@@ -14,7 +14,7 @@ router.post('/execute', auth, async (req, res) => {
 
   try {
     const pool = await getUserPool(req.user.userId);
-    const result = await executeQuery(sql, userPrompt, pool, req.user.userId);
+    const result = await executeQuery(sql, userPrompt, pool, req.user.userId, historyId);
     res.json(result);
   } catch (error) {
     console.error('Routing execution error:', error);

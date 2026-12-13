@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import './App.css';
 import PasswordInput from './components/PasswordInput';
+import ComparisonSection from './components/ComparisonSection';
+import QuerySolutionCard from './components/QuerySolutionCard';
 
 export default function App() {
   // Navigation Routing State: 'login' | 'signup' | 'connect' | 'app'
@@ -26,6 +28,7 @@ export default function App() {
   // Card UI state
   const [expandedCards, setExpandedCards] = useState({}); // { [queryIndex]: boolean }
   const [copiedQueryIndex, setCopiedQueryIndex] = useState(null); // index of recently copied query
+  const [activeViewIndex, setActiveViewIndex] = useState(null); // null = show all solutions, number = focused solution index
   
   // Execution Results state: { [queryIndex]: { isLoading, error, rows, rowCount, fields, message } }
   const [executionResults, setExecutionResults] = useState({});
@@ -197,6 +200,7 @@ export default function App() {
     setResult(null);
     setExpandedCards({});
     setExecutionResults({});
+    setActiveViewIndex(null);
 
     const token = localStorage.getItem('sql_token');
 
@@ -217,8 +221,10 @@ export default function App() {
       }
 
       setResult(data);
-      // Auto-expand the first card for nice UX
-      setExpandedCards({ 0: true });
+      const recIdx = data?.evaluation_summary?.recommended_index;
+      const defaultExpandIdx = typeof recIdx === 'number' && recIdx >= 0 ? recIdx : 0;
+      setExpandedCards({ [defaultExpandIdx]: true });
+      fetchHistory(token);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -242,7 +248,7 @@ export default function App() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ sql, userPrompt })
+        body: JSON.stringify({ sql, userPrompt, historyId: result?.historyId || null })
       });
 
       const data = await res.json();
@@ -484,11 +490,24 @@ export default function App() {
                 <div
                   key={h.id}
                   className="history-item"
-                  onClick={() => setUserPrompt(h.user_prompt)}
-                  title="Click to load prompt"
+                  onClick={() => {
+                    setUserPrompt(h.user_prompt);
+                    setError('');
+                    setExecutionResults({});
+                    setActiveViewIndex(null);
+                    if (h.analysis_data && Array.isArray(h.analysis_data.queries)) {
+                      setResult({ ...h.analysis_data, historyId: h.id });
+                      const recIdx = h.analysis_data?.evaluation_summary?.recommended_index;
+                      setExpandedCards({ [typeof recIdx === 'number' && recIdx >= 0 ? recIdx : 0]: true });
+                    }
+                  }}
+                  title={h.analysis_data ? 'Click to restore prompt & comparative analysis' : 'Click to load prompt'}
                 >
                   <span className="history-time">{formatTime(h.executed_at)}</span>
                   <span className="history-prompt">{h.user_prompt}</span>
+                  {h.analysis_data?.queries?.length > 1 && (
+                    <span className="history-meta-tag">{h.analysis_data.queries.length} approaches saved</span>
+                  )}
                 </div>
               ))
             ) : (
@@ -547,209 +566,59 @@ export default function App() {
           {/* GENERATION RESULTS */}
           {result && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              {/* AMBIGUITY NOTE */}
+              {/* AMBIGUITY / INVALID NOTE */}
               {result.ambiguity_note && (
                 <div className="info-box">
                   <span>ℹ️</span>
                   <div>
-                    <strong>Ambiguity Note:</strong> {result.ambiguity_note}
+                    <strong>Note:</strong> {result.ambiguity_note}
                   </div>
                 </div>
               )}
 
-              {result.queries && result.queries.map((q, idx) => (
-                <div key={idx} className="query-card">
-                  
-                  {/* CARD HEADER */}
-                  <div className="query-card-header">
-                    <span className="query-card-title">
-                      Query {idx + 1} of {result.queries.length}
-                    </span>
-                    <span className={getRiskBadgeClass(q.risk_level)}>
-                      {q.risk_level} Risk
-                    </span>
+              {/* COMPARATIVE EVALUATION SUMMARY & SIDE-BY-SIDE CARDS */}
+              <ComparisonSection
+                evaluationSummary={result.evaluation_summary}
+                queries={result.queries || []}
+                activeViewIndex={activeViewIndex}
+                onSelectQuery={(idx) => {
+                  setActiveViewIndex(idx);
+                  if (typeof idx === 'number') {
+                    setExpandedCards((prev) => ({ ...prev, [idx]: true }));
+                  }
+                }}
+              />
+
+              {result.queries && result.queries.length > 0 ? (
+                result.queries.map((q, idx) => {
+                  if (activeViewIndex !== null && activeViewIndex !== idx) {
+                    return null;
+                  }
+                  return (
+                    <QuerySolutionCard
+                      key={q.id || idx}
+                      query={q}
+                      index={idx}
+                      totalCount={result.queries.length}
+                      isSequential={result.request_type === 'sequential_workflow'}
+                      isExpanded={!!expandedCards[idx]}
+                      onToggleExpand={toggleExplanation}
+                      isCopied={copiedQueryIndex === idx}
+                      onCopySql={handleCopySql}
+                      executionResult={executionResults[idx]}
+                      onExecute={handleExecute}
+                      getRiskBadgeClass={getRiskBadgeClass}
+                    />
+                  );
+                })
+              ) : (
+                !result.ambiguity_note && (
+                  <div className="info-box">
+                    <span>ℹ️</span>
+                    <div>No valid SQL queries were generated for this request.</div>
                   </div>
-
-                  {/* SQL CODE BLOCK WITH COPY */}
-                  <div className="sql-block">
-                    <pre className="sql-code">
-                      <code>{q.sql}</code>
-                    </pre>
-                    <button
-                      className="btn-copy"
-                      onClick={() => handleCopySql(q.sql, idx)}
-                    >
-                      {copiedQueryIndex === idx ? 'Copied!' : 'Copy'}
-                    </button>
-                  </div>
-
-                  {/* EXPLANATION ACCORDION PANEL */}
-                  <button
-                    className="exp-toggle"
-                    onClick={() => toggleExplanation(idx)}
-                  >
-                    <span>Explanation & Breakdown</span>
-                    <span>{expandedCards[idx] ? '▲' : '▼'}</span>
-                  </button>
-
-                  {expandedCards[idx] && q.explanation && (
-                    <div className="exp-content">
-                      <div className="exp-summary">
-                        {q.explanation.summary}
-                      </div>
-
-                      {/* CLAUSES break down cards */}
-                      {q.explanation.clauses && q.explanation.clauses.length > 0 && (
-                        <div className="clauses-container">
-                          <span className="clauses-title">Clauses Used</span>
-                          {q.explanation.clauses.map((c, cIdx) => (
-                            <div key={cIdx} className="clause-card">
-                              <span className="clause-badge">{c.clause}</span>
-                              <span className="clause-desc">{c.description}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* JOINS, FILTERS, AGGREGATIONS rows */}
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', borderTop: '1px solid var(--border)', paddingTop: '16px' }}>
-                        <div className="detail-row">
-                          <span className="detail-icon">🔗</span>
-                          <div><strong>Joins:</strong> {q.explanation.joins}</div>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-icon">🔍</span>
-                          <div><strong>Filters:</strong> {q.explanation.filters}</div>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-icon">📊</span>
-                          <div><strong>Aggregations:</strong> {q.explanation.aggregations}</div>
-                        </div>
-                      </div>
-
-                      {/* TABLES & ATTRIBUTES badges */}
-                      {q.explanation.tables_and_attributes && q.explanation.tables_and_attributes.length > 0 && (
-                        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '16px' }}>
-                          <span className="clauses-title" style={{ display: 'block', marginBottom: '10px' }}>
-                            Tables & Attributes
-                          </span>
-                          <div className="tags-container">
-                            {q.explanation.tables_and_attributes.map((ta, taIdx) => (
-                              <div key={taIdx} className="table-badge-group">
-                                <span className="table-name-badge">{ta.table}</span>
-                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                                  {ta.attributes && ta.attributes.map((attr, aIdx) => (
-                                    <span key={aIdx} className="attribute-tag">{attr}</span>
-                                  ))}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* EFFICIENCY row */}
-                      {q.explanation.efficiency && (
-                        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '16px', fontSize: '13px' }}>
-                          <span className={`efficiency-label ${
-                            q.explanation.efficiency.toLowerCase().includes('optimal') ? 'eff-optimal' :
-                            q.explanation.efficiency.toLowerCase().includes('inefficient') ? 'eff-inefficient' : 'eff-acceptable'
-                          }`}>
-                            {q.explanation.efficiency.split(' ')[0]}
-                          </span>
-                          <span style={{ color: 'var(--text)' }}>
-                            {q.explanation.efficiency.substring(q.explanation.efficiency.indexOf(' ') + 1) || q.explanation.efficiency}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* IMPACT SECTION */}
-                  {q.impact && (
-                    <div className="impact-section">
-                      <div className="impact-row">
-                        <span>📄</span>
-                        <div><strong>Estimated Rows:</strong> {q.impact.estimated_rows}</div>
-                      </div>
-
-                      {q.impact.affected_rows && q.impact.affected_rows !== 'N/A' && (
-                        <div className="impact-row">
-                          <span>⚙️</span>
-                          <div><strong>Affected Rows:</strong> {q.impact.affected_rows}</div>
-                        </div>
-                      )}
-
-                      {q.impact.warnings && q.impact.warnings !== 'None' && (
-                        <div className="yellow-warning-box">
-                          <span>⚠️</span>
-                          <div><strong>Warning:</strong> {q.impact.warnings}</div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* EXECUTE BUTTON & VIEWPORT */}
-                  <div className="execute-area">
-                    <button
-                      className="btn-execute"
-                      onClick={() => handleExecute(q.sql, idx)}
-                      disabled={executionResults[idx]?.isLoading}
-                    >
-                      {executionResults[idx]?.isLoading ? 'Executing SQL...' : 'Execute Query'}
-                    </button>
-
-                    {executionResults[idx] && !executionResults[idx].isLoading && (
-                      <div style={{ marginTop: '10px' }}>
-                        
-                        {/* SUCCESS MESSAGE */}
-                        {executionResults[idx].message && (
-                          <div className="execution-success" style={{ marginBottom: '10px' }}>
-                            ✅ {executionResults[idx].message}
-                          </div>
-                        )}
-
-                        {/* ERROR MESSAGE */}
-                        {executionResults[idx].error && (
-                          <div className="execution-error">
-                            ⚠️ Error: {executionResults[idx].error}
-                          </div>
-                        )}
-
-                        {/* SELECT RESULTS TABLE */}
-                        {executionResults[idx].rows && executionResults[idx].rows.length > 0 && (
-                          <div className="execution-viewport">
-                            <table className="results-table">
-                              <thead>
-                                <tr>
-                                  {executionResults[idx].fields && executionResults[idx].fields.map((f) => (
-                                    <th key={f.name}>{f.name}</th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {executionResults[idx].rows.map((row, rIdx) => (
-                                  <tr key={rIdx}>
-                                    {executionResults[idx].fields && executionResults[idx].fields.map((f) => (
-                                      <td key={f.name}>{row[f.name] !== null ? String(row[f.name]) : 'NULL'}</td>
-                                    ))}
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-
-                        {executionResults[idx].rows && executionResults[idx].rows.length === 0 && !executionResults[idx].error && (
-                          <div className="info-box">
-                            ℹ️ Query returned 0 rows successfully.
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
+                )
+              )}
             </div>
           )}
         </main>
