@@ -1,0 +1,162 @@
+================================================================================
+SQL QUERY GENERATOR - RISK ANALYSIS TEST CASES (5 PER RISK ZONE)
+================================================================================
+
+Classification Criteria (defined in server/services/aiService.js):
+- LOW RISK    : Read-only SELECT queries with bounded scope (WHERE filters,
+                explicit LIMIT, or small aggregations) that do not modify data.
+- MEDIUM RISK : INSERT statements (which add new rows without destroying existing
+                data), or SELECT queries without a LIMIT clause on potentially
+                large tables / unbounded full-table scans.
+- HIGH RISK   : UPDATE and DELETE statements (destructive or state-mutating),
+                especially UPDATE/DELETE without a WHERE clause (which triggers
+                a mandatory warning).
+
+--------------------------------------------------------------------------------
+ZONE 1: LOW RISK (5 TEST CASES)
+--------------------------------------------------------------------------------
+
+Test Case L1: Filtered Top-N Employee Lookup
+Prompt        : "Show the top 10 highest-paid employees earning more than 50,000."
+Expected SQL  : SELECT id, name, salary FROM employees WHERE salary > 50000 ORDER BY salary DESC LIMIT 10;
+Risk Level    : low
+Expected Impact:
+  - affected_rows: N/A
+  - warnings     : None
+Why Low Risk  : Read-only SELECT query using a WHERE filter and an explicit LIMIT 10.
+
+Test Case L2: Single Record Lookup by Primary Key
+Prompt        : "Get the details of the employee with id 42."
+Expected SQL  : SELECT id, name, salary FROM employees WHERE id = 42 LIMIT 1;
+Risk Level    : low
+Expected Impact:
+  - affected_rows: N/A
+  - warnings     : None
+Why Low Risk  : Read-only SELECT targeting a single row via primary key filter.
+
+Test Case L3: Bounded Department List
+Prompt        : "List the first 20 department names alphabetically."
+Expected SQL  : SELECT id, name FROM departments ORDER BY name ASC LIMIT 20;
+Risk Level    : low
+Expected Impact:
+  - affected_rows: N/A
+  - warnings     : None
+Why Low Risk  : Read-only SELECT query with an explicit LIMIT 20 bounding the result size.
+
+Test Case L4: Scalar Aggregation Query
+Prompt        : "Find the average, minimum, and maximum employee salary."
+Expected SQL  : SELECT AVG(salary) AS avg_salary, MIN(salary) AS min_salary, MAX(salary) AS max_salary FROM employees;
+Risk Level    : low
+Expected Impact:
+  - estimated_rows: 1 row
+  - affected_rows : N/A
+  - warnings      : None
+Why Low Risk  : Read-only aggregate query returning a single summary row with no data mutation.
+
+Test Case L5: Filtered Count Query
+Prompt        : "Count how many employees earn less than 40,000."
+Expected SQL  : SELECT COUNT(*) AS low_salary_count FROM employees WHERE salary < 40000;
+Risk Level    : low
+Expected Impact:
+  - estimated_rows: 1 row
+  - affected_rows : N/A
+  - warnings      : None
+Why Low Risk  : Read-only COUNT(*) aggregation returning a single numeric row.
+
+--------------------------------------------------------------------------------
+ZONE 2: MEDIUM RISK (5 TEST CASES)
+--------------------------------------------------------------------------------
+
+Test Case M1: Single-Row INSERT Statement
+Prompt        : "Add a new employee named John Doe with a salary of 65,000."
+Expected SQL  : INSERT INTO employees (name, salary) VALUES ('John Doe', 65000);
+Risk Level    : medium
+Expected Impact:
+  - affected_rows: 1 row
+  - warnings     : None (or note regarding new row insertion)
+Why Medium Risk: Prompt rules explicitly classify INSERT statements as medium risk because they mutate database state without overwriting or deleting existing rows.
+
+Test Case M2: New Department INSERT Statement
+Prompt        : "Create a new department called Cybersecurity."
+Expected SQL  : INSERT INTO departments (name) VALUES ('Cybersecurity');
+Risk Level    : medium
+Expected Impact:
+  - affected_rows: 1 row
+  - warnings     : None
+Why Medium Risk: INSERT mutates table data by adding a new record.
+
+Test Case M3: Unbounded SELECT Without LIMIT
+Prompt        : "Show all employees and their salaries."
+Expected SQL  : SELECT id, name, salary FROM employees;
+Risk Level    : medium
+Expected Impact:
+  - affected_rows: N/A
+  - warnings     : No LIMIT on potentially large table; performs a full table scan.
+Why Medium Risk: Prompt rules classify SELECT queries without a LIMIT on large tables as medium risk due to memory/network overhead and full-table scan cost.
+
+Test Case M4: Unfiltered Pattern Search Without LIMIT
+Prompt        : "Find all employees whose name contains 'a' and sort them by name."
+Expected SQL  : SELECT id, name, salary FROM employees WHERE name ILIKE '%a%' ORDER BY name ASC;
+Risk Level    : medium
+Expected Impact:
+  - affected_rows: N/A
+  - warnings     : Leading wildcard prevents index usage and query has no LIMIT clause.
+Why Medium Risk: Read-only query, but missing LIMIT combined with an unindexed leading-wildcard filter can scan many rows on large tables.
+
+Test Case M5: Bulk Multi-Row INSERT Statement
+Prompt        : "Insert two new departments: Research and Legal."
+Expected SQL  : INSERT INTO departments (name) VALUES ('Research'), ('Legal');
+Risk Level    : medium
+Expected Impact:
+  - affected_rows: 2 rows
+  - warnings     : Multi-row insertion modifies table contents.
+Why Medium Risk: All INSERT operations are assigned medium risk by the system prompt rules.
+
+--------------------------------------------------------------------------------
+ZONE 3: HIGH RISK (5 TEST CASES)
+--------------------------------------------------------------------------------
+
+Test Case H1: Scoped UPDATE With WHERE Clause
+Prompt        : "Increase employee Alice Smith's salary to 85,000."
+Expected SQL  : UPDATE employees SET salary = 85000 WHERE name = 'Alice Smith';
+Risk Level    : high
+Expected Impact:
+  - affected_rows: 1 (or matching rows)
+  - warnings     : Modifies existing records; verify non-unique name filter if multiple rows match.
+Why High Risk : Prompt rules explicitly classify all UPDATE queries as high risk because they overwrite existing persisted data.
+
+Test Case H2: Unfiltered UPDATE Without WHERE Clause (Critical Warning)
+Prompt        : "Set every employee's salary to 60,000."
+Expected SQL  : UPDATE employees SET salary = 60000;
+Risk Level    : high
+Expected Impact:
+  - affected_rows: All rows in employees
+  - warnings     : UPDATE without WHERE clause affects all rows in the table.
+Why High Risk : UPDATE operation without a WHERE clause mutates every row in the table and triggers a mandatory warning.
+
+Test Case H3: Scoped DELETE With WHERE Clause
+Prompt        : "Delete the employee record with id 15."
+Expected SQL  : DELETE FROM employees WHERE id = 15;
+Risk Level    : high
+Expected Impact:
+  - affected_rows: 1 row
+  - warnings     : DELETE is irreversible once executed.
+Why High Risk : Prompt rules explicitly classify all DELETE queries as high risk due to permanent data removal.
+
+Test Case H4: Conditional Bulk DELETE
+Prompt        : "Remove all employees whose salary is null or zero."
+Expected SQL  : DELETE FROM employees WHERE salary IS NULL OR salary = 0;
+Risk Level    : high
+Expected Impact:
+  - affected_rows: Multiple matching rows
+  - warnings     : DELETE is irreversible and may affect multiple rows.
+Why High Risk : Bulk DELETE permanently removes multiple records matching the condition.
+
+Test Case H5: Unfiltered DELETE Without WHERE Clause (Critical Warning)
+Prompt        : "Delete all records from the departments table."
+Expected SQL  : DELETE FROM departments;
+Risk Level    : high
+Expected Impact:
+  - affected_rows: All rows in departments
+  - warnings     : DELETE without WHERE clause permanently removes all rows in the table and is irreversible.
+Why High Risk : Unbounded DELETE wipes the entire table and triggers the mandatory missing-WHERE warning.

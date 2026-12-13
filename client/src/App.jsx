@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import './App.css';
+import PasswordInput from './components/PasswordInput';
 
 export default function App() {
   // Navigation Routing State: 'login' | 'signup' | 'connect' | 'app'
@@ -313,7 +314,7 @@ export default function App() {
     return (
       <div className="auth-container">
         <div className="auth-card">
-          <h2>Pastel Query Generator</h2>
+          <h2>SQL Query Generator</h2>
           <p className="auth-subtitle">Login to manage your database queries</p>
           
           {authError && <div className="error-banner">⚠️ {authError}</div>}
@@ -325,7 +326,14 @@ export default function App() {
             </div>
             <div className="form-group">
               <label htmlFor="password">Password</label>
-              <input type="password" id="password" name="password" required placeholder="••••••••" />
+              <PasswordInput
+                key="login-password"
+                id="password"
+                name="password"
+                required
+                placeholder="••••••••"
+                autoComplete="current-password"
+              />
             </div>
             <button type="submit" className="btn-primary" disabled={authLoading}>
               {authLoading ? 'Signing In...' : 'Sign In'}
@@ -359,11 +367,25 @@ export default function App() {
             </div>
             <div className="form-group">
               <label htmlFor="password">Password</label>
-              <input type="password" id="password" name="password" required placeholder="••••••••" />
+              <PasswordInput
+                key="signup-password"
+                id="password"
+                name="password"
+                required
+                placeholder="••••••••"
+                autoComplete="new-password"
+              />
             </div>
             <div className="form-group">
               <label htmlFor="confirmPassword">Confirm Password</label>
-              <input type="password" id="confirmPassword" name="confirmPassword" required placeholder="••••••••" />
+              <PasswordInput
+                key="signup-confirm-password"
+                id="confirmPassword"
+                name="confirmPassword"
+                required
+                placeholder="••••••••"
+                autoComplete="new-password"
+              />
             </div>
             <button type="submit" className="btn-primary" disabled={authLoading}>
               {authLoading ? 'Registering...' : 'Register'}
